@@ -245,6 +245,12 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../commons.cpp/src")
   target_include_directories(pm-xblox-lib PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../commons.cpp/src")
 endif()
+if(TARGET pm-vfs-client)
+  target_link_libraries(pm-xblox-lib PUBLIC pm-vfs-client)
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../vfs.cpp/include")
+  target_include_directories(pm-xblox-lib PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../vfs.cpp/include")
+endif()
 
 set(_pm_xblox_feature_defs "FEATURE_XBLOX=1")
 foreach(_feat IN ITEMS

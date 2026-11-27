@@ -16,7 +16,7 @@
 #include "blocks/block_variables.hpp"
 
 #include "logging/logger.h"
-#include "vfs/operations/transfer.hpp"
+#include <pm/vfs/ops/transfer.hpp>
 
 #include <picosha2.h>
 
