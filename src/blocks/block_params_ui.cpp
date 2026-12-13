@@ -13,6 +13,7 @@
 #include "core/command_variables.hpp"
 #include "core/local_model_catalog.hpp"
 #include "core/openrouter_provider_models_cli.hpp"
+#include "core/pixlwiz_provider_models_cli.hpp"
 #include "core/replicate_provider_models_cli.hpp"
 #include "core/settings_runtime.hpp"
 #include "logging/logger.h"
@@ -159,7 +160,7 @@ nlohmann::json option_row(const char* value, const char* label)
 nlohmann::json stt_provider_options()
 {
     nlohmann::json options = nlohmann::json::array();
-    options.push_back(option_row("tanit", "Tanit (proxy)"));
+    options.push_back(option_row("tanit", "Tanit"));
     options.push_back(option_row("openai", "OpenAI (direct)"));
     options.push_back(option_row("openrouter", "OpenRouter"));
     options.push_back(option_row("elevenlabs", "ElevenLabs (direct)"));
@@ -172,7 +173,7 @@ nlohmann::json stt_provider_options()
 nlohmann::json tts_provider_options()
 {
     nlohmann::json options = nlohmann::json::array();
-    options.push_back(option_row("tanit", "Tanit (proxy)"));
+    options.push_back(option_row("tanit", "Tanit"));
     options.push_back(option_row("openai", "OpenAI (direct)"));
     options.push_back(option_row("openrouter", "OpenRouter"));
     options.push_back(option_row("elevenlabs", "ElevenLabs (direct)"));
@@ -183,6 +184,36 @@ nlohmann::json tts_provider_options()
     options.push_back(option_row("moss", "MOSS-TTS-Nano (local, offline)"));
 #endif
     return options;
+}
+
+template <class Pred>
+nlohmann::json tanit_catalog_where(Pred keep)
+{
+    nlohmann::json options = nlohmann::json::array();
+    std::string api_key;
+    std::string base_url;
+    std::string err;
+    media::runtime_settings::merge_provider_credentials("tanit", false, api_key, base_url);
+    std::vector<media::pixlwiz_cli::PixlWizModelRow> models;
+    if (!media::pixlwiz_cli::list_tanit_catalog_models(api_key, base_url, models, err, false))
+        return options;
+    for (const auto& model : models) {
+        if (model.id.empty() || !keep(model))
+            continue;
+        options.push_back({
+            {"value", model.id},
+            {"label", model.name.empty() ? model.id : model.name},
+        });
+    }
+    return options;
+}
+
+nlohmann::json tanit_catalog_options(const char* type)
+{
+    const std::string want = type ? type : "";
+    return tanit_catalog_where([&](const media::pixlwiz_cli::PixlWizModelRow& model) {
+        return model.type == want;
+    });
 }
 
 nlohmann::json stt_model_options(const std::string& provider)
@@ -212,10 +243,15 @@ nlohmann::json stt_model_options(const std::string& provider)
             option_row("deepgram/nova-3", "Deepgram Nova-3"),
             option_row("google/chirp-3", "Google Chirp 3"),
         });
-    if (provider.empty() || provider == "tanit")
+    if (provider.empty() || provider == "tanit") {
+        const auto live = tanit_catalog_options("speech_to_text");
+        if (!live.empty())
+            return live;
         return nlohmann::json::array({
-            option_row("tanit-speech-to-text", "Tanit STT (Whisper-1)"),
+            option_row("tanit-speech-to-text", "tanit-speech-to-text"),
+            option_row("tanit-speech-to-text-hq", "tanit-speech-to-text-hq"),
         });
+    }
     return nlohmann::json::array();
 }
 
@@ -223,13 +259,16 @@ nlohmann::json image_provider_options()
 {
     nlohmann::json options = nlohmann::json::array();
 #if defined(FEATURE_PROVIDER_TANIT) && FEATURE_PROVIDER_TANIT
-    options.push_back(option_row("tanit", "Tanit (proxy)"));
+    options.push_back(option_row("tanit", "Tanit"));
 #endif
 #if defined(FEATURE_PROVIDER_GOOGLE) && FEATURE_PROVIDER_GOOGLE
     options.push_back(option_row("google", "Google (Imagen)"));
 #endif
 #if defined(FEATURE_PROVIDER_OPENAI) && FEATURE_PROVIDER_OPENAI
     options.push_back(option_row("openai", "OpenAI (direct)"));
+#endif
+#if defined(FEATURE_PROVIDER_OPENROUTER) && FEATURE_PROVIDER_OPENROUTER
+    options.push_back(option_row("openrouter", "OpenRouter"));
 #endif
 #if defined(FEATURE_PROVIDER_REPLICATE) && FEATURE_PROVIDER_REPLICATE
     options.push_back(option_row("replicate", "Replicate"));
@@ -244,13 +283,16 @@ nlohmann::json vision_provider_options()
 {
     nlohmann::json options = nlohmann::json::array();
 #if defined(FEATURE_PROVIDER_TANIT) && FEATURE_PROVIDER_TANIT
-    options.push_back(option_row("tanit", "Tanit (proxy)"));
+    options.push_back(option_row("tanit", "Tanit"));
 #endif
 #if defined(FEATURE_PROVIDER_GOOGLE) && FEATURE_PROVIDER_GOOGLE
     options.push_back(option_row("google", "Google (Gemini)"));
 #endif
 #if defined(FEATURE_PROVIDER_OPENAI) && FEATURE_PROVIDER_OPENAI
     options.push_back(option_row("openai", "OpenAI (GPT-4o)"));
+#endif
+#if defined(FEATURE_PROVIDER_OPENROUTER) && FEATURE_PROVIDER_OPENROUTER
+    options.push_back(option_row("openrouter", "OpenRouter"));
 #endif
 #if defined(FEATURE_PROVIDER_REPLICATE) && FEATURE_PROVIDER_REPLICATE
     options.push_back(option_row("replicate", "Replicate"));
@@ -285,6 +327,14 @@ nlohmann::json image_model_options(const std::string& provider)
         return nlohmann::json::array();
 #endif
     }
+    if (provider == "openrouter")
+        return nlohmann::json::array({
+            option_row("google/gemini-2.5-flash-image", "Gemini 2.5 Flash Image"),
+            option_row("google/gemini-3-pro-image-preview", "Gemini 3 Pro Image"),
+            option_row("black-forest-labs/flux.2-pro", "FLUX.2 Pro"),
+            option_row("openai/gpt-5-image-mini", "GPT-5 Image Mini"),
+            option_row("bytedance/seedream-4.5", "Seedream 4.5"),
+        });
     if (provider == "replicate")
         return nlohmann::json::array();
     if (provider == "llama") {
@@ -296,9 +346,14 @@ nlohmann::json image_model_options(const std::string& provider)
     }
     if (provider.empty() || provider == "tanit") {
 #if defined(FEATURE_PROVIDER_TANIT) && FEATURE_PROVIDER_TANIT
+        const auto live = tanit_catalog_where([](const media::pixlwiz_cli::PixlWizModelRow& model) {
+            return model.id.rfind("image-generation", 0) == 0;
+        });
+        if (!live.empty())
+            return live;
         return nlohmann::json::array({
-            option_row("image-generation-fast", "Tanit Image Fast"),
-            option_row("image-generation-deep", "Tanit Image Deep"),
+            option_row("image-generation-fast", "image-generation-fast"),
+            option_row("image-generation-deep", "image-generation-deep"),
         });
 #else
         return nlohmann::json::array();
@@ -331,6 +386,12 @@ nlohmann::json vision_model_options(const std::string& provider)
         return nlohmann::json::array();
 #endif
     }
+    if (provider == "openrouter")
+        return nlohmann::json::array({
+            option_row("openai/gpt-4o", "GPT-4o"),
+            option_row("google/gemini-2.5-flash", "Gemini 2.5 Flash"),
+            option_row("anthropic/claude-sonnet-4", "Claude Sonnet 4"),
+        });
     if (provider == "replicate")
         return nlohmann::json::array();
     if (provider == "llama") {
@@ -342,10 +403,81 @@ nlohmann::json vision_model_options(const std::string& provider)
     }
     if (provider.empty() || provider == "tanit") {
 #if defined(FEATURE_PROVIDER_TANIT) && FEATURE_PROVIDER_TANIT
+        const auto live = tanit_catalog_where([](const media::pixlwiz_cli::PixlWizModelRow& model) {
+            return model.id.rfind("image-vision", 0) == 0 || model.id == "multimodal-free";
+        });
+        if (!live.empty())
+            return live;
         return nlohmann::json::array({
-            option_row("image-vision-deep", "Tanit Vision Deep"),
-            option_row("image-vision-free", "Tanit Vision Free"),
-            option_row("multimodal-free", "Tanit Multimodal Free"),
+            option_row("image-vision-fast", "image-vision-fast"),
+            option_row("image-vision-deep", "image-vision-deep"),
+            option_row("image-vision-free", "image-vision-free"),
+            option_row("multimodal-free", "multimodal-free"),
+        });
+#else
+        return nlohmann::json::array();
+#endif
+    }
+    return nlohmann::json::array();
+}
+
+nlohmann::json video_provider_options()
+{
+    nlohmann::json options = nlohmann::json::array();
+#if defined(FEATURE_PROVIDER_TANIT) && FEATURE_PROVIDER_TANIT
+    options.push_back(option_row("tanit", "Tanit"));
+#endif
+#if defined(FEATURE_PROVIDER_GOOGLE) && FEATURE_PROVIDER_GOOGLE
+    options.push_back(option_row("google", "Google (Veo)"));
+#endif
+#if defined(FEATURE_PROVIDER_OPENROUTER) && FEATURE_PROVIDER_OPENROUTER
+    options.push_back(option_row("openrouter", "OpenRouter"));
+#endif
+#if defined(FEATURE_PROVIDER_REPLICATE) && FEATURE_PROVIDER_REPLICATE
+    options.push_back(option_row("replicate", "Replicate"));
+#endif
+#if defined(FEATURE_LLAMA) && FEATURE_LLAMA && defined(FEATURE_VLM) && FEATURE_VLM
+    options.push_back(option_row("llama", "Llama.cpp VLM (local)"));
+#endif
+    return options;
+}
+
+nlohmann::json video_model_options(const std::string& provider)
+{
+    if (provider == "google") {
+#if defined(FEATURE_PROVIDER_GOOGLE) && FEATURE_PROVIDER_GOOGLE
+        return nlohmann::json::array({
+            option_row("veo-2", "Veo 2"),
+        });
+#else
+        return nlohmann::json::array();
+#endif
+    }
+    if (provider == "openrouter")
+        return nlohmann::json::array({
+            option_row("google/veo-3.1-fast-generate-preview", "Veo 3.1 Fast"),
+            option_row("google/veo-3.1-generate-preview", "Veo 3.1"),
+            option_row("google/veo-3-fast-generate-preview", "Veo 3 Fast"),
+            option_row("google/veo-3-generate-preview", "Veo 3"),
+            option_row("google/veo-2", "Veo 2"),
+        });
+    if (provider == "replicate")
+        return nlohmann::json::array();
+    if (provider == "llama") {
+#if defined(FEATURE_LLAMA) && FEATURE_LLAMA && defined(FEATURE_VLM) && FEATURE_VLM
+        return vision_vlm_model_options();
+#else
+        return nlohmann::json::array();
+#endif
+    }
+    if (provider.empty() || provider == "tanit") {
+#if defined(FEATURE_PROVIDER_TANIT) && FEATURE_PROVIDER_TANIT
+        const auto live = tanit_catalog_options("video");
+        if (!live.empty())
+            return live;
+        return nlohmann::json::array({
+            option_row("video-fast", "video-fast"),
+            option_row("video-deep", "video-deep"),
         });
 #else
         return nlohmann::json::array();
@@ -396,11 +528,16 @@ nlohmann::json tts_model_options(const std::string& provider)
             option_row("deepgram/flux-tts:free", "Deepgram Flux TTS (free)"),
             option_row("google/gemini-3.1-flash-tts-preview", "Gemini 3.1 Flash TTS"),
         });
-    if (provider.empty() || provider == "tanit")
+    if (provider.empty() || provider == "tanit") {
+        const auto live = tanit_catalog_options("text_to_speech");
+        if (!live.empty())
+            return live;
         return nlohmann::json::array({
-            option_row("tanit-speech", "Tanit TTS (Multilingual v2)"),
-            option_row("tanit-speech-turbo", "Tanit TTS Turbo (v2.5)"),
+            option_row("tanit-speech-v4", "tanit-speech-v4"),
+            option_row("tanit-speech-turbo", "tanit-speech-turbo"),
+            option_row("tanit-speech", "tanit-speech"),
         });
+    }
     return nlohmann::json::array();
 }
 
@@ -435,6 +572,31 @@ nlohmann::json openrouter_tts_voice_options(const std::string& model)
         option_row("sal", "Sal"),
         option_row("leo", "Leo"),
     });
+}
+
+nlohmann::json elevenlabs_voice_options()
+{
+    return nlohmann::json::array({
+        option_row("tLK6fPv15M0oKv4V3ACR", "Sarah"),
+        option_row("Xb7hH8MSUJpSbSDYk0k2", "Alice"),
+        option_row("XrExE9yKIg1WjnnlVkGX", "Matilda"),
+        option_row("onwK4e9ZLuTAKqWW03F9", "Daniel"),
+        option_row("nPczCjzI2devNBz1zQrb", "Brian"),
+        option_row("pNInz6obpgDQGcFmaJgB", "Adam"),
+        option_row("JBFqnCBsd6RMkjVDRZzb", "George"),
+        option_row("cgSgspJ2msm6clMCkdW9", "Jessica"),
+        option_row("SAz9YHcvj6GT2YYXdXww", "River"),
+        option_row("TX3LPaxmHKxFdv7VOQHJ", "Liam"),
+    });
+}
+
+nlohmann::json tts_voice_options(const std::string& model)
+{
+    if (model == "tanit-speech")
+        return openrouter_tts_voice_options("x-ai/grok-voice-tts-1.0");
+    if (model == "tanit-speech-turbo" || model == "tanit-speech-v4" || model.rfind("eleven_", 0) == 0)
+        return elevenlabs_voice_options();
+    return openrouter_tts_voice_options(model);
 }
 
 nlohmann::json video_fps_options()
@@ -1783,6 +1945,8 @@ nlohmann::json resolve_options_path(const std::string& path)
         return image_provider_options();
     if (path == "providers.vision")
         return vision_provider_options();
+    if (path == "providers.video")
+        return video_provider_options();
     if (path == "providers.image.models" || path.rfind("providers.image.models.", 0) == 0) {
         std::string provider;
         if (path.size() > sizeof("providers.image.models.") - 1)
@@ -1794,6 +1958,12 @@ nlohmann::json resolve_options_path(const std::string& path)
         if (path.size() > sizeof("providers.vision.models.") - 1)
             provider = path.substr(sizeof("providers.vision.models.") - 1);
         return vision_model_options(provider);
+    }
+    if (path == "providers.video.models" || path.rfind("providers.video.models.", 0) == 0) {
+        std::string provider;
+        if (path.size() > sizeof("providers.video.models.") - 1)
+            provider = path.substr(sizeof("providers.video.models.") - 1);
+        return video_model_options(provider);
     }
     if (path == "providers.stt.models" || path.rfind("providers.stt.models.", 0) == 0) {
         std::string provider;
@@ -1811,7 +1981,7 @@ nlohmann::json resolve_options_path(const std::string& path)
         std::string model;
         if (path.size() > sizeof("providers.tts.voices.") - 1)
             model = path.substr(sizeof("providers.tts.voices.") - 1);
-        return openrouter_tts_voice_options(model);
+        return tts_voice_options(model);
     }
     if (path == "providers.replicate.collections")
         return replicate_collections_options();
@@ -1901,6 +2071,7 @@ nlohmann::json bootstrap_payload()
             {"providers.tts", resolve_options_path("providers.tts")},
             {"providers.image", resolve_options_path("providers.image")},
             {"providers.vision", resolve_options_path("providers.vision")},
+            {"providers.video", resolve_options_path("providers.video")},
             {"audio.sample_rates", resolve_options_path("audio.sample_rates")},
             {"audio.channels", resolve_options_path("audio.channels")},
             {"video.fps", resolve_options_path("video.fps")},

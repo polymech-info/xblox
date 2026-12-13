@@ -194,9 +194,15 @@ void register_video_blocks(BlockRegistry& registry)
             pd_outpath("outputPath").grp("output_file").lbl("Output file").dflt("")
                 .desc("Output path (.mp4). Empty = core default naming."),
             pd_provider().grp("model").dflt("")
-                .ui({{"options_path", "providers.image"}})
+                .ui({{"options_path", "providers.video"}})
                 .desc("Video generation provider. Empty = App Settings video provider."),
             pd_model().grp("model").dflt("")
+                .dyn({
+                    {"kind",                  "options_list"},
+                    {"options_path_template", "providers.video.models.{provider}"},
+                    {"provider_field",        "provider"},
+                    {"options_method",        "xbloxUiOptionsGet"},
+                })
                 .desc("Video model (video-fast, video-deep, or a Replicate slug). Empty = App Settings video model."),
             pd_json("providerOptions").adv().grp("model").lbl("Model options")
                 .dflt(J::object())

@@ -8,6 +8,7 @@
 #include "core/host_backends.hpp"
 #include "core/local_model_catalog.hpp"
 #include "core/openrouter_provider_models_cli.hpp"
+#include "core/pixlwiz_provider_models_cli.hpp"
 #include "core/replicate_provider_models_cli.hpp"
 #include "core/settings_portable.hpp"
 #include "core/settings_runtime.hpp"
@@ -429,6 +430,19 @@ bool list_openrouter_catalog_models(const std::string&, const std::string&,
 }
 
 } // namespace media::openrouter_cli
+
+namespace media::pixlwiz_cli {
+
+bool list_tanit_catalog_models(const std::string&, const std::string&,
+                               std::vector<PixlWizModelRow>& out,
+                               std::string& err, bool)
+{
+    out.clear();
+    err = "tanit catalog is not built into pm-xblox";
+    return false;
+}
+
+} // namespace media::pixlwiz_cli
 
 namespace media::probe {
 

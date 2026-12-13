@@ -2284,8 +2284,8 @@ void register_audio_blocks(BlockRegistry& registry)
                 .dyn({{"kind", "options_list"},
                       {"options_path_template", "providers.stt.models.{provider}"}})
                 .desc("STT model override (alias of stt.model). Default: empty → App Settings stt_model when provider matches; "
-                      "whisper → base.en (fallback; prefer large-v3-turbo when installed); "
-                      "pixlwiz → pixlwiz-speech-to-text."),
+                      "whisper → base.en (fallback; prefer large-v3-turbo when installed). "
+                      "Tanit uses tanit-speech-to-text or tanit-speech-to-text-hq."),
             pd_api_key().dflt("")
                 .desc("API key override. Default: empty → App Settings providers map (not used for whisper)."),
             pd_json("providerOptions").adv().grp("speech_model").lbl("Provider options").dflt(J::object())
@@ -2345,8 +2345,9 @@ void register_audio_blocks(BlockRegistry& registry)
             pd_model().grp("voice_model").dflt("")
                 .dyn({{"kind", "options_list"},
                       {"options_path_template", "providers.tts.models.{provider}"}})
-                .desc("TTS model override. Default: empty → App Settings tts_model; "
-                      "pixlwiz → pixlwiz-speech when unset. moss → moss-tts-nano GGUF bundle."),
+                .desc("TTS model override. Default: empty → App Settings tts_model. "
+                      "Tanit uses tanit-speech-v4, tanit-speech-turbo, or tanit-speech. "
+                      "moss → moss-tts-nano GGUF bundle."),
             pd_str("voice").adv().grp("voice_model").dflt("")
                 .dyn({{"kind", "options_list"},
                       {"options_path_template", "providers.tts.voices.{model}"}})
