@@ -1730,6 +1730,26 @@ nlohmann::json video_camera_mode_options(const std::string& device)
     return options;
 }
 
+nlohmann::json video_camera_device_options()
+{
+    nlohmann::json options = nlohmann::json::array();
+#if defined(FEATURE_VIDEO) && FEATURE_VIDEO
+    try {
+        for (const auto& d : pm::video::enumerate_capture_devices()) {
+            const std::string label = d.name + (d.is_default ? " (default)" : "");
+            options.push_back({
+                {"value", d.name},
+                {"label", label},
+                {"kind", "camera"},
+                {"is_default", d.is_default},
+            });
+        }
+    } catch (...) {
+    }
+#endif
+    return options;
+}
+
 // Monitors + visible windows as select options for video/screen input params.
 // Same enumeration as `video stream` `/sources` and `videoListScreens`.
 nlohmann::json video_screen_source_options()
@@ -1769,6 +1789,14 @@ nlohmann::json video_screen_source_options()
         });
     }
 #endif
+    return options;
+}
+
+nlohmann::json video_live_source_options()
+{
+    nlohmann::json options = video_camera_device_options();
+    for (auto& row : video_screen_source_options())
+        options.push_back(std::move(row));
     return options;
 }
 
@@ -1894,6 +1922,10 @@ nlohmann::json resolve_options_path(const std::string& path)
     }
     if (path == "video.sources.screens")
         return video_screen_source_options();
+    if (path == "video.cameras" || path == "video.devices")
+        return video_camera_device_options();
+    if (path == "video.sources.live")
+        return video_live_source_options();
     if (path == "ocr.models.onnx")
         return ocr_onnx_model_options();
     if (path == "ocr.models.vlm")
@@ -2077,6 +2109,8 @@ nlohmann::json bootstrap_payload()
             {"video.fps", resolve_options_path("video.fps")},
             {"video.bitrate_kbps", resolve_options_path("video.bitrate_kbps")},
             {"video.sources.screens", resolve_options_path("video.sources.screens")},
+            {"video.cameras", resolve_options_path("video.cameras")},
+            {"video.sources.live", resolve_options_path("video.sources.live")},
             {"ocr.models.onnx", resolve_options_path("ocr.models.onnx")},
             {"ocr.models.vlm", resolve_options_path("ocr.models.vlm")},
             {"vision.models.vlm", resolve_options_path("vision.models.vlm")},
