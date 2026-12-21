@@ -244,10 +244,14 @@ nlohmann::json element_json(const ai::ElementInfo& e)
         {"automationId", w2u(e.automation_id)},
         {"className", w2u(e.class_name)},
         {"frameworkId", w2u(e.framework_id)},
+        {"runtimeId", w2u(e.runtime_id)},
+        {"processStart", e.process_start},
+        {"toggleState", w2u(e.toggle_state)},
         {"enabled", e.enabled},
         {"offscreen", e.offscreen},
         {"focused", e.focused},
         {"keyboardFocusable", e.keyboard_focusable},
+        {"password", e.password},
         {"nativeHwnd", e.native_hwnd},
         {"patterns", {
             {"invoke", e.has_invoke},
@@ -458,46 +462,48 @@ BlockResult app_close_block(BlockIO& io)
 {
     const nlohmann::json& block = io.raw();
     const std::string id = jstr(block, "id");
-    const bool force = jbool(block, "force");
-    std::string err;
     const nlohmann::json sel = selector_json(io);
-    HWND target = resolve_target_window(sel, err);
-    DWORD pid = static_cast<DWORD>(juint64(sel, "pid"));
-    if (target && pid == 0)
-        ::GetWindowThreadProcessId(target, &pid);
+    if (jbool(sel, "foreground"))
+        return app_err(io, "appClose", "appClose: foreground close is refused; pass hwnd, pid, process, or title", id);
 
-    if (!target && !pid)
-        return app_err(io, "appClose", "appClose: requires hwnd, pid, process, title, or foreground", id);
-    if (!target && pid && !force && !err.empty())
+    au::CloseAppOptions opts;
+    const std::uint64_t hwnd_raw = juint64(sel, "hwnd");
+    if (hwnd_raw)
+        opts.hwnd = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(hwnd_raw));
+    opts.pid = static_cast<DWORD>(juint64(sel, "pid"));
+    opts.title_contains = u2w(jstr(sel, "title"));
+    opts.process_contains = u2w(jstr(sel, "process"));
+    opts.force = jbool(block, "force");
+    opts.wait_ms = 2000;
+    if (block.contains("waitMs") && block["waitMs"].is_number_integer())
+        opts.wait_ms = block["waitMs"].get<int>();
+    else if (block.contains("wait_ms") && block["wait_ms"].is_number_integer())
+        opts.wait_ms = block["wait_ms"].get<int>();
+    if (!opts.hwnd && !opts.pid && opts.title_contains.empty() && opts.process_contains.empty())
+        return app_err(io, "appClose", "appClose: requires hwnd, pid, process, or title", id);
+
+    au::CloseAppResult res;
+    std::string err;
+    if (!au::close_app(opts, res, err))
         return app_err(io, "appClose", "appClose: " + err, id);
 
-    if (force) {
-        if (!pid)
-            return app_err(io, "appClose", "appClose: force requires a resolvable pid", id);
-        HANDLE h = ::OpenProcess(PROCESS_TERMINATE, FALSE, pid);
-        if (!h)
-            return app_err(io, "appClose", "appClose: OpenProcess failed", id);
-        const BOOL ok = ::TerminateProcess(h, 0);
-        ::CloseHandle(h);
-        if (!ok)
-            return app_err(io, "appClose", "appClose: TerminateProcess failed", id);
-        nlohmann::json payload{{"tool", "app_close"}, {"pid", pid}, {"method", "terminate"}};
-        return app_ok(io, "appClose", "process terminated", std::move(payload), id,
-                      nlohmann::json{{"pid", pid}, {"method", "terminate"}});
-    }
-    if (!target)
-        return app_err(io, "appClose", "appClose: no window resolved for graceful close (try force=true with pid)", id);
-    if (!::PostMessageW(target, WM_CLOSE, 0, 0))
-        return app_err(io, "appClose", "appClose: PostMessage(WM_CLOSE) failed", id);
     nlohmann::json payload{{"tool", "app_close"},
-                           {"hwnd", reinterpret_cast<std::uintptr_t>(target)},
-                           {"method", "wm_close"}};
-    nlohmann::json result{{"hwnd", reinterpret_cast<std::uintptr_t>(target)}, {"method", "wm_close"}};
-    if (pid) {
-        payload["pid"] = pid;
-        result["pid"] = pid;
+                           {"closed", res.closed},
+                           {"killed", res.killed},
+                           {"method", res.killed ? "terminate" : "wm_close"}};
+    nlohmann::json result{{"closed", res.closed},
+                          {"killed", res.killed},
+                          {"method", res.killed ? "terminate" : "wm_close"}};
+    if (opts.hwnd) {
+        payload["hwnd"] = reinterpret_cast<std::uintptr_t>(opts.hwnd);
+        result["hwnd"] = payload["hwnd"];
     }
-    return app_ok(io, "appClose", "WM_CLOSE posted", std::move(payload), id, std::move(result));
+    if (opts.pid) {
+        payload["pid"] = opts.pid;
+        result["pid"] = opts.pid;
+    }
+    return app_ok(io, "appClose", res.killed ? "process terminated" : "window closed",
+                  std::move(payload), id, std::move(result));
 }
 
 // Resolve a screenshot path against the block's own cwd hint or the runtime's
@@ -1031,6 +1037,8 @@ BlockResult app_inspect_dump_block(BlockIO& io)
                                  {"process", w2u(w.process)},
                                  {"title", w2u(w.title)},
                                  {"rect", rect_json(w.rect)},
+                                 {"frameRect", rect_json(w.frame_rect)},
+                                 {"truncated", w.truncated},
                                  {"elements", nlohmann::json::array()}};
             for (const auto& e : w.elements)
                 jw["elements"].push_back(element_json(e));
@@ -2029,7 +2037,7 @@ nlohmann::json app_close_default()         { return {{"kind", "appClose"}, {"tit
 std::vector<ParamDef> app_close_params()
 {
     auto p = selector_params();
-    append(p, {pd_bool("force").opt().dflt(false).desc("TerminateProcess instead of WM_CLOSE."), pd_store_as()});
+    append(p, {pd_bool("force").opt().dflt(false).desc("TerminateProcess if WM_CLOSE does not close the window."), pd_store_as()});
     return p;
 }
 
