@@ -1,24 +1,27 @@
-// XBlox videoStream block - named lifecycle wrapper for `video stream --server`.
+// XBlox videoStream block - named in-process VideoStreamHost lifecycle.
 
 #include "blocks/video_blocks.hpp"
 #include "video/streaming/streaming_session.hpp"
 
 #include "constants_server.hpp"
 #include "logging/logger.h"
-#include "process/app_exe_directory.hpp"
-#include "process/process_helpers.hpp"
+#include "process/system_browser.hpp"
 
 #if defined(FEATURE_VIDEO) && FEATURE_VIDEO && defined(FEATURE_VIDEO_STREAM) && FEATURE_VIDEO_STREAM
+
+#include "video_stream_host.hpp"
+
+#include <httplib.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <filesystem>
+#include <memory>
 #include <mutex>
-#include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_map>
-#include <vector>
 #include "string/string_utils.hpp"
 
 #if defined(_WIN32)
@@ -42,8 +45,7 @@ class VideoStreamInstance {
 public:
     ~VideoStreamInstance() { stop(); }
 
-    bool start(const std::filesystem::path& exe,
-               const std::string& input,
+    bool start(const std::string& input,
                const std::string& bind,
                int port,
                int fps,
@@ -55,17 +57,12 @@ public:
                bool open,
                std::string& err)
     {
-#if defined(_WIN32)
         if (running()) {
             err = "stream instance is already running";
             return false;
         }
         if (port <= 0) {
             err = "videoStream block requires a fixed positive port";
-            return false;
-        }
-        if (exe.empty()) {
-            err = "could not resolve pm-image executable path";
             return false;
         }
 
@@ -76,115 +73,124 @@ public:
         bitrate_kbps_ = bitrate_kbps;
         mjpeg_quality_ = mjpeg_quality;
         include_cursor_ = include_cursor;
-        token_ = token.empty() ? pm::video::streaming::make_stream_token() : token;
         encoder_ = encoder.empty() ? "auto" : encoder;
-        url_ = "http://" + pm::video::streaming::stream_url_host(bind_) + ":" + std::to_string(port_) + "/";
 
-        std::wstring cmd = media::process::quote_process_arg(exe.wstring());
-        cmd += L" video stream --server";
-        cmd += L" --input " + media::process::quote_process_arg(media::process::widen_utf8(input_));
-        cmd += L" --bind " + media::process::quote_process_arg(media::process::widen_utf8(bind_));
-        cmd += L" --port " + std::to_wstring(port_);
-        cmd += L" --fps " + std::to_wstring(fps_);
-        cmd += L" --bitrate-kbps " + std::to_wstring(bitrate_kbps_);
-        cmd += L" --mjpeg-quality " + std::to_wstring(mjpeg_quality_);
-        cmd += L" --token " + media::process::quote_process_arg(media::process::widen_utf8(token_));
-        cmd += L" --encoder " + media::process::quote_process_arg(media::process::widen_utf8(encoder_));
-        if (!include_cursor_)
-            cmd += L" --no-cursor";
-        if (open)
-            cmd += L" --open";
+        media_cli::VideoStreamHostConfig cfg;
+        cfg.input = input_;
+        cfg.bind = bind_;
+        cfg.port = port_;
+        cfg.fps = fps_;
+        cfg.bitrate_kbps = bitrate_kbps_;
+        cfg.mjpeg_quality = mjpeg_quality_;
+        cfg.include_cursor = include_cursor_;
+        cfg.encoder = encoder_;
+        cfg.token = token;
+        cfg.require_stream_token = true;
+        cfg.stream_id = "xblox";
+        host_ = std::make_shared<media_cli::VideoStreamHost>(std::move(cfg));
+        token_ = host_->status().value("token", std::string{});
 
-        STARTUPINFOW si{};
-        si.cb = sizeof(si);
-        PROCESS_INFORMATION pi{};
-        std::vector<wchar_t> mutable_cmd(cmd.begin(), cmd.end());
-        mutable_cmd.push_back(L'\0');
-        const std::filesystem::path cwd = exe.parent_path();
-        const std::wstring wide_cwd = cwd.wstring();
-        const BOOL ok = ::CreateProcessW(
-            exe.wstring().c_str(),
-            mutable_cmd.data(),
-            nullptr,
-            nullptr,
-            FALSE,
-            CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
-            nullptr,
-            wide_cwd.empty() ? nullptr : wide_cwd.c_str(),
-            &si,
-            &pi);
-        if (!ok) {
-            err = "CreateProcess failed (err=" + std::to_string(::GetLastError()) + ")";
+        svr_ = std::make_unique<httplib::Server>();
+        svr_->set_keep_alive_max_count(1);
+        svr_->set_keep_alive_timeout(1);
+        if (!svr_->bind_to_port(bind_.c_str(), port_)) {
+            err = "could not bind " + bind_ + ":" + std::to_string(port_);
+            host_.reset();
+            svr_.reset();
             return false;
         }
 
-        process_ = pi.hProcess;
-        thread_ = pi.hThread;
-        pid_ = pi.dwProcessId;
+        url_ = "http://" + pm::video::streaming::stream_url_host(bind_) + ":" + std::to_string(port_) + "/";
+        host_->set_public_endpoint(url_, bind_, port_);
+        const media_cli::VideoStreamStartResult started = host_->start();
+        if (!started.ok) {
+            err = started.error.empty() ? "capture open failed" : started.error;
+            host_.reset();
+            svr_.reset();
+            return false;
+        }
+
+        svr_->set_pre_routing_handler([](const httplib::Request& req, httplib::Response& res) {
+            res.set_header("Access-Control-Allow-Origin", "*");
+            res.set_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, X-PM-Token");
+            res.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+            if (req.method == "OPTIONS") {
+                res.status = 204;
+                return httplib::Server::HandlerResponse::Handled;
+            }
+            return httplib::Server::HandlerResponse::Unhandled;
+        });
+        host_->mount(*svr_);
+
+        listen_ = std::thread([this] { (void)svr_->listen_after_bind(); });
+        svr_->wait_until_ready();
         started_ = std::chrono::steady_clock::now();
+        running_.store(true);
+
+        if (open) {
+            const std::string client_url = pm::video::streaming::stream_client_open_url(url_, token_, {});
+            const auto open_result = pm::system_browser::open(
+                client_url, pm::system_browser::Policy::TrustedAppBuilt);
+            if (!open_result)
+                logger::warn("videoStream: could not open " + client_url);
+        }
         return true;
-#else
-        (void)exe; (void)input; (void)bind; (void)port; (void)fps; (void)bitrate_kbps;
-        (void)mjpeg_quality; (void)include_cursor; (void)token; (void)encoder; (void)open;
-        err = "videoStream process backend is currently implemented for Win32";
-        return false;
-#endif
     }
 
     void stop()
     {
-#if defined(_WIN32)
-        if (process_) {
-            if (::WaitForSingleObject(process_, 0) == WAIT_TIMEOUT)
-                ::TerminateProcess(process_, 0);
-            ::WaitForSingleObject(process_, 3000);
-            ::CloseHandle(process_);
-            process_ = nullptr;
-        }
-        if (thread_) {
-            ::CloseHandle(thread_);
-            thread_ = nullptr;
-        }
-#endif
+        running_.store(false);
+        if (host_)
+            host_->stop();
+        if (svr_)
+            svr_->stop();
+        if (listen_.joinable())
+            listen_.join();
+        host_.reset();
+        svr_.reset();
     }
 
     bool running() const
     {
-#if defined(_WIN32)
-        return process_ && ::WaitForSingleObject(process_, 0) == WAIT_TIMEOUT;
-#else
-        return false;
-#endif
+        return running_.load() && host_ && host_->running();
     }
 
     nlohmann::json status_json() const
     {
         const long long uptime_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - started_).count();
-        return {
-            {"running", running()},
-            {"pid", static_cast<long long>(pid_)},
-            {"url", url_},
-            {"statusUrl", url_.empty() ? std::string{} : url_ + "status"},
-            {"input", input_},
-            {"bind", bind_},
-            {"port", port_},
-            {"fps", fps_},
-            {"bitrateKbps", bitrate_kbps_},
-            {"mjpegQuality", mjpeg_quality_},
-            {"includeCursor", include_cursor_},
-            {"encoder", encoder_},
-            {"token", token_},
-            {"uptimeMs", uptime_ms},
-        };
+        nlohmann::json status = host_ ? host_->status() : nlohmann::json::object();
+        status["running"] = running();
+        status["pid"] = current_pid();
+        status["url"] = url_;
+        status["statusUrl"] = url_.empty() ? std::string{} : url_ + "status";
+        status["input"] = input_;
+        status["bind"] = bind_;
+        status["port"] = port_;
+        status["fps"] = fps_;
+        status["bitrateKbps"] = bitrate_kbps_;
+        status["mjpegQuality"] = mjpeg_quality_;
+        status["includeCursor"] = include_cursor_;
+        status["encoder"] = encoder_;
+        status["token"] = token_;
+        status["uptimeMs"] = uptime_ms;
+        return status;
     }
 
 private:
+    static long long current_pid()
+    {
 #if defined(_WIN32)
-    HANDLE process_ = nullptr;
-    HANDLE thread_ = nullptr;
-    DWORD  pid_ = 0;
+        return static_cast<long long>(::GetCurrentProcessId());
+#else
+        return 0;
 #endif
+    }
+
+    std::shared_ptr<media_cli::VideoStreamHost> host_;
+    std::unique_ptr<httplib::Server> svr_;
+    std::thread listen_;
+    std::atomic<bool> running_{false};
     std::chrono::steady_clock::time_point started_{std::chrono::steady_clock::now()};
     std::string input_;
     std::string bind_;
@@ -208,17 +214,6 @@ std::unordered_map<std::string, std::shared_ptr<VideoStreamInstance>>& stream_in
 {
     static std::unordered_map<std::string, std::shared_ptr<VideoStreamInstance>> instances;
     return instances;
-}
-
-std::filesystem::path stream_executable_path(BlockIO& io)
-{
-    if (!io.runtime().options.cli_executable_path.empty())
-        return io.runtime().options.cli_executable_path;
-#if defined(_WIN32)
-    return media::app::exe_executable();
-#else
-    return {};
-#endif
 }
 
 } // namespace
@@ -305,7 +300,7 @@ BlockResult video_stream_block(BlockIO& io)
         encoder = "auto";
     const bool open = io.flag("open", false);
 
-    if (!inst->start(stream_executable_path(io), input, bind, port, fps, bitrate, quality,
+    if (!inst->start(input, bind, port, fps, bitrate, quality,
                      include_cursor, token, encoder, open, err)) {
         io.error(kind_id, "videoStream: " + err, 1)
           .set("instance", instance_name);

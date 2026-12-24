@@ -496,7 +496,7 @@ void register_video_blocks(BlockRegistry& registry)
         "videoStream", video_stream_block,
         "Remote Stream", "Video",
         "Start, stop, or inspect a named remote video stream server for the mobile web remote. "
-        "The current backend launches the same video stream server used by the CLI.",
+        "The backend is the same in-process host used by `video stream --server`.",
         {{"kind","videoStream"}, {"action","Start"}, {"input","screen:0"}, {"instance","default"},
          {"bind","127.0.0.1"}, {"port", pm::video_stream_http_port()}, {"fps",30}, {"bitrateKbps",8000},
          {"mjpegQuality",85}, {"includeCursor",true}, {"token",""}, {"encoder","auto"},

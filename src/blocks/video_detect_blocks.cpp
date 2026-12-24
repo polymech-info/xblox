@@ -19,6 +19,7 @@
 
 #if defined(_WIN32)
 #include "core/screen_input.hpp"
+#include "pm/video/stream_session.hpp"
 #include "win/detect_overlay.hpp"
 #include "win/box_smoother.hpp"
 #ifndef WIN32_LEAN_AND_MEAN
@@ -87,31 +88,9 @@ std::string resolve_video_capture(const std::string& block_device);
 BlockResult video_list_screens_block(BlockIO& io)
 {
 #if defined(_WIN32)
-    nlohmann::json monitors_arr = nlohmann::json::array();
-    for (const auto& m : pm::video::ScreenSource::enumerate_monitors()) {
-        monitors_arr.push_back({
-            {"index",      m.index},
-            {"name",       m.name},
-            {"x", m.x}, {"y", m.y}, {"w", m.w}, {"h", m.h},
-            {"is_primary", m.is_primary},
-        });
-    }
-
-    nlohmann::json windows_arr = nlohmann::json::array();
-    for (const auto& w : pm::video::ScreenSource::enumerate_windows()) {
-        windows_arr.push_back({
-            {"title", w.title},
-            {"pid",   w.pid},
-            {"x", w.x}, {"y", w.y}, {"w", w.w}, {"h", w.h},
-        });
-    }
-
-    const auto n_mon = monitors_arr.size();
-    const auto n_win = windows_arr.size();
-    nlohmann::json result = {
-        {"monitors", std::move(monitors_arr)},
-        {"windows",  std::move(windows_arr)},
-    };
+    nlohmann::json result = pm::video::screens_windows_json();
+    const auto n_mon = result["monitors"].size();
+    const auto n_win = result["windows"].size();
     io.ok("videoListScreens",
           "found " + std::to_string(n_mon) + " monitor(s), " + std::to_string(n_win) + " window(s)")
       .set("monitors", static_cast<long long>(n_mon))
